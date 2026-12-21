@@ -1,0 +1,2 @@
+[functions.tka-api]
+verify_jwt = false
