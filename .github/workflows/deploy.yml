@@ -37,6 +37,14 @@ jobs:
         with:
           version: 2.20.12
 
+      - name: Check token format
+        run: |
+          echo "Prefix: ${SUPABASE_ACCESS_TOKEN:0:4}"
+          echo "Length: ${#SUPABASE_ACCESS_TOKEN}"
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+
+
       - name: Deploy Edge Function
         run: |
           cd "$PROJECT_DIR"
