@@ -22,7 +22,9 @@ function hmac_(key:string,msg:string){let k=new TextEncoder().encode(key);if(k.l
 function b64u_(s:string){return btoa(unescape(encodeURIComponent(s))).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');}
 function unb64u_(s:string){s=s.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';return decodeURIComponent(escape(atob(s)));}
 
-const TABLES = ["PENGATURAN","MURID","ADMIN","MAPEL","PAKET","SOAL","OPSI","PERNYATAAN","SESI","JAWABAN","NILAI","PAKET_SOAL"];
+// Urutan flush penting: jawaban dan nilai harus tersimpan sebelum status sesi menjadi selesai.
+// Jika penyimpanan NILAI gagal, SESI tetap berstatus berjalan sehingga penyelesaian dapat dicoba ulang.
+const TABLES = ["PENGATURAN","MURID","ADMIN","MAPEL","PAKET","SOAL","OPSI","PERNYATAAN","JAWABAN","NILAI","PAKET_SOAL","KARTU_LOGIN","SESI"];
 const PK:Record<string,string[]>={JAWABAN:["id_sesi","id_soal"],PAKET_SOAL:["id_paket","id_soal"]};
 const rows_:Record<string,any[]>={}, dirty_:Record<string,Map<string,any>>={}, deleted_:Record<string,any[]>={};
 function keyOf_(t:string,r:any){return (PK[t]||[SKEMA[t][0]]).map(k=>String(r[k]??'')).join('¦');}
@@ -66,7 +68,8 @@ const SKEMA = {
   SESI: ['id_sesi', 'id_murid', 'id_paket', 'percobaan_ke', 'waktu_mulai', 'waktu_batas', 'waktu_selesai', 'status', 'urutan_soal'],
   JAWABAN: ['id_sesi', 'id_soal', 'jawaban', 'diperbarui_pada'],
   NILAI: ['id_sesi', 'id_murid', 'id_paket', 'benar', 'salah', 'kosong', 'nilai', 'durasi_detik', 'dinilai_pada'],
-  PAKET_SOAL: ['id_paket', 'id_soal', 'urutan']
+  PAKET_SOAL: ['id_paket', 'id_soal', 'urutan'],
+  KARTU_LOGIN: ['username', 'password', 'diperbarui_pada']
 };
 
 const PENGATURAN_AWAL = [
@@ -482,16 +485,14 @@ function apiRingkasanMurid(token) {
 }
 
 
-/* ---------- Kartu login peserta ---------- Password murid hanya tersimpan sebagai hash. Teks aslinya hanya ada di kolom password sheet IMPOR_MURID (selama belum dibersihkan), jadi kartu dibuat dari sheet itu. */
+/* ---------- Kartu login peserta (Supabase) ---------- Password asli disimpan terpisah dari hash login pada tabel KARTU_LOGIN. Tabel ini hanya diakses backend menggunakan service-role key setelah admin tervalidasi. */
 function catatPasswordKartu_(username, pw) {
-  try {
-    const sh = getSS_().getSheetByName('IMPOR_MURID');
-    if (!sh || sh.getLastRow() < 2) return;
-    const data = sh.getRange(2, 3, sh.getLastRow() - 1, 1).getValues();
-    for (let i = 0; i < data.length; i++) {
-      if (String(data[i][0]).trim().toLowerCase() === String(username).toLowerCase()) { sh.getRange(i + 2, 4).setValue(pw); return; }
-    }
-  } catch (e) { /* tidak mengganggu reset */ }
+  const u = String(username || '').trim();
+  if (!u) return;
+  const lama = cari_('KARTU_LOGIN', 'username', u);
+  const data = { password: String(pw), diperbarui_pada: waktuSekarang_() };
+  if (lama) ubah_('KARTU_LOGIN', lama._baris, data);
+  else tambah_('KARTU_LOGIN', { username: u, ...data });
 }
 function pengaturanKartu_() {
   const ambil = function (k, d) { const r = cari_('PENGATURAN', 'kunci', k); return r && String(r.nilai).trim() ? String(r.nilai).trim() : d; };
@@ -502,27 +503,21 @@ function apiDataKartu(token, d) {
   d = d || {};
   const murid = {};
   bacaSemua_('MURID').forEach(function (m) { murid[String(m.username).toLowerCase()] = m; });
-  const sh = getSS_().getSheetByName('IMPOR_MURID');
-  const kartu = [], ada = {};
-  if (sh && sh.getLastRow() > 1) {
-    sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues().forEach(function (r) {
-      const user = String(r[2]).trim(), pw = String(r[3]).trim(), m = murid[user.toLowerCase()];
-      if (!user || !pw || !m || String(m.status) !== 'aktif') return;
-      ada[user.toLowerCase()] = true;
-      if (d.kelas && String(m.kelas) !== String(d.kelas)) return;
-      kartu.push({ nama: m.nama, kelas: m.kelas, username: m.username, password: pw });
-    });
-  }
-  const tanpa = [];
+  const password = {};
+  bacaSemua_('KARTU_LOGIN').forEach(function (r) { password[String(r.username).toLowerCase()] = String(r.password || ''); });
+  const kartu = [], tanpa = [];
   Object.keys(murid).forEach(function (u) {
     const m = murid[u];
-    if (String(m.status) !== 'aktif' || ada[u]) return;
+    if (String(m.status) !== 'aktif') return;
     if (d.kelas && String(m.kelas) !== String(d.kelas)) return;
-    tanpa.push(m.nama);
+    const pw = password[u] || '';
+    if (!pw) { tanpa.push(m.nama); return; }
+    kartu.push({ nama: m.nama, kelas: m.kelas, username: m.username, password: pw });
   });
+  kartu.sort(function (a, b) { return String(a.kelas).localeCompare(String(b.kelas)) || String(a.nama).localeCompare(String(b.nama)); });
+  tanpa.sort();
   return { ok: true, kartu: kartu, tanpaPassword: tanpa, pengaturan: pengaturanKartu_() };
 }
-
 
 // ===== Original logic: Soal.gs =====
 
